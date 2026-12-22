@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +39,7 @@ from pptx.errors import (
     UnsupportedStructureError as PptxUnsupportedStructureError,
 )
 
-from .errors import OfficeError, OutsideDeskError, PolicyRefusal, UnsupportedFileError
+from .errors import FileLockedError, OfficeError, OutsideDeskError, PolicyRefusal, UnsupportedFileError
 
 _SUPPORTED = {".docx": "docx", ".pptx": "pptx", ".xlsx": "xlsx"}
 OFFICE_SUFFIXES = frozenset(_SUPPORTED)
@@ -80,6 +82,81 @@ def backup(data_dir: str | os.PathLike[str], ws_id: int, path: str | os.PathLike
     return target
 
 
+def _is_lock_error(exc: OSError) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    return getattr(exc, "winerror", None) in (5, 32, 33)
+
+
+def _replace_attempts() -> int:
+    return 6 if os.name == "nt" else 1
+
+
+def replace_file(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> Path:
+    """Move ``src`` over ``dst`` atomically, retrying transient Windows locks.
+
+    POSIX renames over an open file; Windows refuses while the destination is
+    open or read-only. A short backoff rides out antivirus/indexer locks, and a
+    persistent lock becomes a clear ``file_locked`` refusal instead of a raw
+    WinError 5. The original destination is untouched on failure.
+    """
+    source = Path(src)
+    target = Path(dst)
+    attempts = _replace_attempts()
+    last: OSError | None = None
+    for attempt in range(attempts):
+        try:
+            os.replace(source, target)
+            return target
+        except OSError as exc:
+            if not _is_lock_error(exc):
+                raise
+            last = exc
+            if attempt + 1 >= attempts:
+                break
+            time.sleep(0.05 * (2 ** attempt))
+    raise FileLockedError(
+        f"could not replace {target}: the file is open in another program or read-only ({last})"
+    ) from last
+
+
+def staging_path(target: str | os.PathLike[str], suffix: str = ".tmp") -> Path:
+    """A unique, not-yet-existing sibling path for a staged write."""
+    target = resolve_path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=str(target.parent), prefix=f".{target.name}.", suffix=suffix)
+    os.close(fd)
+    os.unlink(name)
+    return Path(name)
+
+
+def save_via_staging(target: str | os.PathLike[str], writer, suffix: str = ".tmp"):
+    """Run ``writer(staging_path)``, then move the result over ``target``.
+
+    Libraries that save atomically replace their own destination directly; on
+    Windows that fails when the real document is open. Staging beside it means
+    the library replaces a fresh path, and only ``replace_file`` touches the
+    real destination.
+    """
+    target = resolve_path(target)
+    tmp = staging_path(target, suffix)
+    try:
+        result = writer(tmp)
+        if target.exists():
+            try:
+                os.chmod(tmp, stat.S_IMODE(target.stat().st_mode))
+            except OSError:
+                pass
+        replace_file(tmp, target)
+        return result
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 def atomic_write(path: str | os.PathLike[str], writer) -> Path:
     target = resolve_path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -88,7 +165,7 @@ def atomic_write(path: str | os.PathLike[str], writer) -> Path:
     tmp_path = Path(tmp_name)
     try:
         writer(tmp_path)
-        os.replace(tmp_path, target)
+        replace_file(tmp_path, target)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink()
@@ -119,6 +196,8 @@ def refusal_payload(exc: Exception) -> dict[str, Any]:
         return {"ok": False, "refused": isinstance(exc, PolicyRefusal), "reason": exc.reason, "message": str(exc), "hint": exc.hint}
     if isinstance(exc, FileNotFoundError):
         return {"ok": False, "refused": False, "reason": "not_found", "message": str(exc), "hint": "Check the path; use office_desk list to see desk folders."}
+    if isinstance(exc, OSError) and _is_lock_error(exc):
+        return {"ok": False, "refused": False, "reason": "file_locked", "message": str(exc), "hint": FileLockedError.hint}
     if isinstance(exc, KeyError):
         return {"ok": False, "refused": False, "reason": "bad_request", "message": f"missing argument {exc}", "hint": "Pass every required argument."}
     if isinstance(exc, (ValueError, TypeError)):

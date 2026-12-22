@@ -25,3 +25,8 @@ class UnsupportedFileError(PolicyRefusal):
 class NotFoundError(OfficeError):
     reason = "not_found"
     hint = "Check the id or path; office_desk action=list shows folders and workstreams."
+
+
+class FileLockedError(OfficeError):
+    reason = "file_locked"
+    hint = "Close the file in Word/Excel/PowerPoint (or any other program) and retry; if it is read-only, make it writable. The original file was left unchanged."

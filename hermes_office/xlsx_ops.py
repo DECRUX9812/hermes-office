@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -11,7 +10,7 @@ from openpyxl.errors import TargetNotFoundError
 from openpyxl.preserve import diff_workbooks, scan_errors
 
 from . import settings
-from .guard import resolve_path
+from .guard import replace_file, resolve_path, save_via_staging
 
 PREVIEW_ROWS = 60
 PREVIEW_COLS = 20
@@ -91,7 +90,10 @@ def edit_xlsx(path: str | Path, *, ops: list[dict[str, Any]]) -> dict[str, Any]:
         else:
             raise ValueError(f"unknown xlsx op {kind!r}; use set, formula, insert_rows, delete_rows, insert_cols, delete_cols, rename_sheet")
     # Preserve-mode save delivers atomically and reports exactly what changed against the loaded bytes.
-    receipt = wb.save(str(resolve_path(path)), receipt=True)
+    target = resolve_path(path)
+    receipt = save_via_staging(
+        target, lambda tmp: wb.save(str(tmp), receipt=True), suffix=".xlsx.tmp"
+    )
     return {"applied": applied, "edit_receipt": receipt.to_dict(), "remaps": [repr(remap) for remap in remaps]}
 
 
@@ -124,7 +126,7 @@ def recalc_xlsx(path: str | Path, *, read: list[str] | None = None, timeout: flo
     try:
         candidate = workdir / target.name
         result = oracle.recalc(str(target), output_path=str(candidate), timeout=timeout if timeout is not None else settings.recalc_timeout())
-        os.replace(candidate, target)
+        replace_file(candidate, target)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     return {"recalculated": True, "status": result.status, "result": result.to_dict(), "values": _read_values(target, read)}

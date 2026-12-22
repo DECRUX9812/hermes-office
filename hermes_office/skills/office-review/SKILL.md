@@ -18,7 +18,7 @@ Never work around a refusal: narrow the target or ask.
 ## Procedure
 
 1. `office_inspect` the file first (detail=full when you need comment ids or revision indexes).
-2. If the target text might occur more than once, `office_search` first, then pass `nth`.
+2. If the target text might occur more than once, `office_search` first, then pass `nth` (0-based; 0 is the first occurrence).
 3. Make the smallest edit that satisfies the request.
 4. Read the returned `receipt_id`; the change shows up on the Desk page automatically.
 5. End your turn with `office_desk action=needs_you note="what to review"` when the user should

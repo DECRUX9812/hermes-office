@@ -11,11 +11,21 @@ from docx.package import compare, patch_save
 from docx.search import find_one, find_text
 
 from . import settings
-from .guard import resolve_path
+from .guard import resolve_path, save_via_staging
 
 DEFAULT_AUTHOR = "Hermes"
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _nth1(nth: int | None) -> int | None:
+    """Convert the tool's 0-based nth to paper-docx's 1-based nth."""
+    if nth is None:
+        return None
+    value = int(nth)
+    if value < 0:
+        raise ValueError("nth must be 0 or greater (0 is the first occurrence)")
+    return value + 1
 
 
 def _load(path: str | Path) -> docx.Document:
@@ -23,9 +33,12 @@ def _load(path: str | Path) -> docx.Document:
 
 
 def _save_in_place(path: str | Path, document: docx.Document) -> dict[str, Any]:
-    # patch_save keeps unrelated parts byte-identical and writes atomically (temp file + rename).
-    target = str(resolve_path(path))
-    result = patch_save(target, document, target)
+    # patch_save keeps unrelated parts byte-identical; stage beside the target so
+    # Windows never has to replace an open document directly.
+    target = resolve_path(path)
+    result = save_via_staging(
+        target, lambda tmp: patch_save(str(target), document, str(tmp)), suffix=".docx.tmp"
+    )
     return result.to_dict() if hasattr(result, "to_dict") else {}
 
 
@@ -92,7 +105,7 @@ def tracked_edit_docx(
     author: str | None = None,
 ) -> dict[str, Any]:
     document = _load(path)
-    span = find_one(document, find, nth=nth, match=match)
+    span = find_one(document, find, nth=_nth1(nth), match=match)
     result = span.replace(replace, tracked=True, author=author or settings.default_author())
     save = _save_in_place(path, document)
     return {"replace": result.to_dict(), "revisions": len(_load(path).revisions), "save": save}
@@ -123,7 +136,7 @@ def comment_docx(
         comment = reply(document, by_id[reply_to], text, author=author)
         done["comment"] = {"comment_id": comment.comment_id, "author": comment.author, "text": comment.text, "parent_id": reply_to}
     elif find:
-        span = find_one(document, find, nth=nth)
+        span = find_one(document, find, nth=_nth1(nth))
         comment = span.comment(text, author=author)
         done["comment"] = {"comment_id": comment.comment_id, "author": comment.author, "text": comment.text, "anchored_text": span.text}
     elif resolve_id is None:
@@ -166,7 +179,11 @@ def redline_docx(original: str | Path, revised: str | Path, output_path: str | P
     result = compare(str(resolve_path(original)), str(resolve_path(revised)), author=author or settings.default_author())
     out = resolve_path(output_path)
     # The redline is the original package plus tracked changes, so patch against the original.
-    patch_save(str(resolve_path(original)), result.document, str(out))
+    save_via_staging(
+        out,
+        lambda tmp: patch_save(str(resolve_path(original)), result.document, str(tmp)),
+        suffix=".docx.tmp",
+    )
     return {"compare": result.to_dict(), "output_path": str(out)}
 
 

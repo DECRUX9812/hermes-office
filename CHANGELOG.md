@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Windows-safe saves.** Document writes now stage beside the target and replace it through a retrying
+  `replace_file`; a persistent lock (file open in Word/Excel/PowerPoint, or read-only) is refused with a clear
+  `file_locked` message and the original file is left untouched instead of surfacing a raw WinError 5.
+- **`nth` is consistently 0-based** for `docx_tracked_edit` and `docx_comment`; the 0-based tool value is converted
+  to paper-docx's 1-based `find_one` index at the boundary, so `nth=0` edits the first occurrence.
+
 ## v0.1.1
 
 - **Plugin id is now `office-desk`.** `hermes-office` is already taken by another plugin in the Hermes plugin

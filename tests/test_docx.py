@@ -125,3 +125,54 @@ def test_search_exact_normalized_and_regex(files) -> None:
     assert [m["text"] for m in regex["results"][0]["matches"]] == ["30 days", "30 days"]
     folder = call("office_search", {"folder": str(files["folder"]), "query": "Northwind"})
     assert folder["files_with_matches"] >= 3
+
+
+def _occurrence_indexes(path: Path, query: str) -> list[int]:
+    hits = call("office_search", {"path": str(path), "query": query})["results"][0]["matches"]
+    return [hit["anchor"]["index"] for hit in hits]
+
+
+def _commented_paragraph_index(path: Path, comment_id: int) -> int | None:
+    document = docx.Document(str(path))
+    for index, paragraph in enumerate(document.paragraphs):
+        for element in paragraph._p.iter():
+            if element.tag.endswith("}commentRangeStart") and element.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id") == str(comment_id):
+                return index
+    return None
+
+
+def test_tracked_edit_nth_zero_edits_the_first_occurrence(files) -> None:
+    path = files["docx"]
+    first_index, second_index = _occurrence_indexes(path, "30 days")
+    out = call("docx_tracked_edit", {"path": str(path), "find": "30 days", "replace": "60 days", "nth": 0})
+    assert out["ok"] is True, out
+    assert _occurrence_indexes(path, "60 days") == [first_index]
+    assert _occurrence_indexes(path, "30 days") == [second_index]
+
+
+def test_tracked_edit_nth_one_edits_the_second_occurrence(files) -> None:
+    path = files["docx"]
+    first_index, second_index = _occurrence_indexes(path, "30 days")
+    out = call("docx_tracked_edit", {"path": str(path), "find": "30 days", "replace": "60 days", "nth": 1})
+    assert out["ok"] is True, out
+    assert _occurrence_indexes(path, "60 days") == [second_index]
+    assert _occurrence_indexes(path, "30 days") == [first_index]
+
+
+def test_comment_nth_is_zero_based(files) -> None:
+    path = files["docx"]
+    first_index, second_index = _occurrence_indexes(path, "30 days")
+    first = call("docx_comment", {"path": str(path), "find": "30 days", "text": "first", "nth": 0})
+    assert first["ok"] is True, first
+    assert _commented_paragraph_index(path, first["comment"]["comment_id"]) == first_index
+    second = call("docx_comment", {"path": str(path), "find": "30 days", "text": "second", "nth": 1})
+    assert second["ok"] is True, second
+    assert _commented_paragraph_index(path, second["comment"]["comment_id"]) == second_index
+
+
+def test_negative_nth_is_refused_unchanged(files) -> None:
+    path = files["docx"]
+    out = assert_refused_unchanged("docx_tracked_edit", {"path": str(path), "find": "30 days", "replace": "60 days", "nth": -1}, path)
+    assert out["reason"] == "bad_request"
+    out = assert_refused_unchanged("docx_comment", {"path": str(path), "find": "30 days", "text": "x", "nth": -1}, path)
+    assert out["reason"] == "bad_request"

@@ -10,7 +10,7 @@ from pptx.errors import TargetNotFoundError
 from pptx.inspect import effective_font, effective_paragraph_format, effective_shape_format, inspect_deck, inspect_text
 from pptx.package import patch_save
 
-from .guard import resolve_path
+from .guard import resolve_path, save_via_staging
 
 IMPORT_MODES = ("adopt_theme", "keep_appearance", "bake")
 
@@ -20,9 +20,12 @@ def _load(path: str | Path):
 
 
 def _save_in_place(path: str | Path, prs) -> dict[str, Any]:
-    # patch_save restores original bytes for untouched parts and replaces the file atomically.
-    target = str(resolve_path(path))
-    residual = patch_save(target, prs, target)
+    # patch_save restores original bytes for untouched parts; stage beside the
+    # target so Windows never has to replace an open deck directly.
+    target = resolve_path(path)
+    residual = save_via_staging(
+        target, lambda tmp: patch_save(str(target), prs, str(tmp)), suffix=".pptx.tmp"
+    )
     return residual.to_dict() if hasattr(residual, "to_dict") else {}
 
 
@@ -162,7 +165,9 @@ def compose_pptx_decks(base: str | Path, sources: list[dict[str, Any]], *, mode:
             report = prs.import_slide(src, _slide(src, int(index)), mode=mode, notes=True)
             reports.append({"source": source["path"], "slide": int(index), "report": report.to_dict() if hasattr(report, "to_dict") else None})
     out = resolve_path(output_path)
-    patch_save(str(base_path), prs, str(out))
+    save_via_staging(
+        out, lambda tmp: patch_save(str(base_path), prs, str(tmp)), suffix=".pptx.tmp"
+    )
     return {"output_path": str(out), "imports": reports, "slides": len(list(_load(out).slides))}
 
 
